@@ -1,0 +1,9 @@
+[package]
+name = "log"
+version = "0.1.0"
+description = "Lightweight logging facade and configurable env logger"
+license = "MIT"
+repository = "https://github.com/fero-crates/log"
+authors = ["Fero Contributors"]
+categories = ["development-tools"]
+keywords = ["log", "logging", "diagnostics"]
