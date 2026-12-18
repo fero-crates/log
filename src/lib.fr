@@ -1,16 +1,10 @@
-//! A lightweight logging facade, with the API of Rust's [log] crate, and a
-//! built-in logger configured as [env_logger].
+//! A lightweight logging facade and built-in configurable logger.
 //!
 //! Libraries log with the functions [`error`], [`warn`], [`info`],
-//! [`debug`] and [`trace`] (the log crate's macros), and programs choose
-//! where the records go by installing a logger. Like Go, whose standard
-//! library has a `log` package, fero's std includes a logger:
-//! [`init`] installs it, reading its filters from the `FERO_LOG`
-//! environment variable (env_logger's `RUST_LOG`), and [`Builder`]
-//! configures it in code.
-//!
-//! [log]: https://docs.rs/log
-//! [env_logger]: https://docs.rs/env_logger
+//! [`debug`] and [`trace`] (or the corresponding lazy macros), and programs
+//! choose where the records go by installing a logger. [`init`] installs
+//! the built-in logger, reading its filters from the `FERO_LOG` environment
+//! variable, and [`Builder`] configures it in code.
 //!
 //! # Usage
 //!
@@ -31,8 +25,7 @@
 //! # fn expensive_dump() -> String { String::new() }
 //! ```
 //!
-//! With `FERO_LOG=info`, the built-in logger writes to the standard error,
-//! as env_logger does:
+//! With `FERO_LOG=info`, the built-in logger writes to standard error:
 //!
 //! ```text
 //! [2024-01-02T03:04:05Z INFO  myapp] starting with 4 workers
@@ -44,21 +37,22 @@
 //!
 //! The logging functions take any `impl Display`. A template string passed
 //! to them is a `fmt::Arguments`, formatted only if the record is logged;
-//! but the expressions in its `${...}` are evaluated in any case, unlike
-//! the arguments of the log crate's macros, which a disabled call skips.
-//! Guard expensive arguments with [`log_enabled`].
+//! however, the expressions in its `${...}` are evaluated regardless, unlike
+//! the logging macros which skip evaluation when disabled. Guard expensive
+//! arguments with [`log_enabled`].
 //!
 //! # Installing a logger
 //!
-//! As with the log crate, nothing is logged until a logger is installed:
-//! the maximum level starts at [`LevelFilter::Off`] and the logger is a
-//! no-op. [`init`] (or [`Builder::init`]) installs the built-in logger;
-//! [`set_logger`] or [`set_boxed_logger`] installs any implementation of
-//! [`Log`], and [`set_max_level`] sets the level the logging functions
-//! check before making a record. A logger can be installed once per process.
+//! Nothing is logged until a logger is installed: the maximum level starts
+//! at [`LevelFilter::Off`] and the logger is a no-op. [`init`] (or
+//! [`Builder::init`]) installs the built-in logger; [`set_logger`] or
+//! [`set_boxed_logger`] installs any implementation of [`Log`], and
+//! [`set_max_level`] sets the level the logging functions check before
+//! making a record. A logger can be installed once per process.
 //!
 //! ```
 //! use std::sync::Mutex;
+//!
 //! use log::{Level, Log, Metadata, Record};
 //!
 //! // A logger that keeps the messages of Info and above.
@@ -1235,7 +1229,7 @@ impl std::error::Error for ParseLevelError {}
 impl std::error::Error for SetLoggerError {}
 
 /// Logs a message at the given [`Level`], skipping evaluation of format
-/// arguments when logging at that level is disabled (Rust's `log::log!`).
+/// arguments when logging at that level is disabled.
 pub macro_rules! log {
     (target: $target:expr, $lvl:expr, $($arg:tt)+) => {{
         let __lvl = $lvl;
@@ -1303,7 +1297,7 @@ pub macro_rules! trace {
 }
 
 /// Determines if a message logged at the specified level (and optional
-/// target) would be logged (Rust's `log::log_enabled!`).
+/// target) would be logged.
 pub macro_rules! log_enabled {
     (target: $target:expr, $lvl:expr $(,)?) => {
         $crate::log_enabled_target($target, $lvl)
