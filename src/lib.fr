@@ -132,11 +132,10 @@ pub use env::{
 
 /// The level of a log record: how important it is.
 ///
-/// `Error` is the most severe; as in the log crate, it compares as the
-/// smallest (`Error < Warn < Info < Debug < Trace`), so "this level or more
-/// severe" is `level <= filter`. A `Level` compares with a [`LevelFilter`]
-/// too. It parses from its name, ignoring case, and displays as its name
-/// in capitals.
+/// `Error` is the most severe and compares as the smallest
+/// (`Error < Warn < Info < Debug < Trace`), so "this level or more severe"
+/// is `level <= filter`. A `Level` compares with a [`LevelFilter`] too. It
+/// parses from its name, ignoring case, and displays as its name in capitals.
 ///
 /// # Examples
 ///
