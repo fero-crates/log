@@ -5,7 +5,10 @@ use std::{
     io::{self, Write},
     sync::{Arc, Mutex},
 };
-use log::{Builder, Formatter, Level, LevelFilter, Log, Record, Target, Timestamp, TimestampPrecision};
+
+use log::{
+    Builder, Formatter, Level, LevelFilter, Log, Record, Target, Timestamp, TimestampPrecision,
+};
 
 #[test]
 fn builder_filters_and_global_init() {

@@ -1,7 +1,8 @@
+use std::sync::{Arc, Mutex};
+
 // std::log: a Log of its own with set_boxed_logger (and set_logger); records
 // carry the level, the target (the file's module path) and the caller's line.
 use log::{self, Level, LevelFilter, Log, Metadata, Record};
-use std::sync::{Arc, Mutex};
 
 struct Collect {
     lines: Arc<Mutex<Vec<String>>>,
@@ -48,7 +49,7 @@ fn custom_logger_collects_records() {
     log::error(format_args!("three {}", 3));
     let v = lines.lock().unwrap().clone();
     assert_eq!(v, vec![
-            String::from("INFO log_custom one line 46"),
-            String::from("ERROR log_custom three 3 line 48"),
+            String::from("INFO log_custom one line 47"),
+            String::from("ERROR log_custom three 3 line 49"),
         ]);
 }

@@ -1,3 +1,4 @@
+#![deny(missing_docs)]
 //! A lightweight logging facade and built-in configurable logger.
 //!
 //! Libraries log with the functions [`error`], [`warn`], [`info`],
@@ -432,13 +433,9 @@ fn parse_level_name(s: &str) -> Option<usize> {
 impl FromStr for Level {
     type Err = ParseLevelError;
     fn from_str(s: &str) -> Result<Level, ParseLevelError> {
-        match parse_level_name(s) {
-            Some(i) => match level_from(i) {
-                Some(l) => Ok(l),
-                None => Err(ParseLevelError),
-            },
-            None => Err(ParseLevelError),
-        }
+        parse_level_name(s)
+            .and_then(level_from)
+            .ok_or(ParseLevelError)
     }
 }
 
@@ -1009,18 +1006,9 @@ fn program_name() -> String {
     match std::env::args().next() {
         Some(a) => {
             let s = a.as_str();
-            let base = match s.rfind('/') {
-                Some(i) => &s[i + 1..],
-                None => s,
-            };
-            let base = match base.rfind('\\') {
-                Some(i) => &base[i + 1..],
-                None => base,
-            };
-            let base = match base.strip_suffix(".exe") {
-                Some(b) => b,
-                None => base,
-            };
+            let base = s.rfind('/').map_or(s, |i| &s[i + 1..]);
+            let base = base.rfind('\\').map_or(base, |i| &base[i + 1..]);
+            let base = base.strip_suffix(".exe").unwrap_or(base);
             base.to_string()
         }
         None => String::from("main"),
@@ -1033,10 +1021,7 @@ fn emit(level: Level, target: Option<&str>, msg: impl Display, loc: Location<'_>
     }
     let module_buf = module_of(loc.file());
     let module = module_buf.as_str();
-    let t = match target {
-        Some(t) => t,
-        None => module,
-    };
+    let t = target.unwrap_or(module);
     logger().log(&Record {
         metadata: Metadata { level, target: t },
         args: format_args!("{}", msg),
