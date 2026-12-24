@@ -763,7 +763,7 @@ impl<'a> Default for RecordBuilder<'a> {
 ///
 /// The logging functions call the installed logger from every thread, so
 /// implementations must be `Sync + Send` and guard any mutable state (for
-/// instance with a [`Mutex`](std::sync::Mutex)). See
+/// instance with a `std::sync::Mutex`). See
 /// [the module docs](crate) for an example.
 pub trait Log: Sync + Send {
     /// Returns `true` if a record with this metadata would be logged
