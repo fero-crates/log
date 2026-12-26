@@ -1,27 +1,24 @@
 #![deny(missing_docs)]
 //! A lightweight logging facade and built-in configurable logger.
 //!
-//! Libraries log with the functions [`error`], [`warn`], [`info`],
-//! [`debug`] and [`trace`] (or the corresponding lazy macros), and programs
-//! choose where the records go by installing a logger. [`init`] installs
-//! the built-in logger, reading its filters from the `FERO_LOG` environment
-//! variable, and [`Builder`] configures it in code.
+//! Libraries log with the lazy macros [`error!`], [`warn!`], [`info!`],
+//! [`debug!`], and [`trace!`] (or the underlying functions [`error`], [`warn`],
+//! [`info`], [`debug`], and [`trace`]), and programs choose where the records
+//! go by installing a logger. [`init`] installs the built-in logger, reading
+//! its filters from the `FERO_LOG` environment variable, and [`Builder`]
+//! configures it in code.
 //!
 //! # Usage
 //!
-//! ```no_run
-//! use log;
-//!
+//! ```fero,no_run
 //! fn main() {
 //!     log::init(); // FERO_LOG=info, FERO_LOG=net=debug,warn, ...
 //!
 //!     let workers = 4;
-//!     log::info(format_args!("starting with {} workers", workers));
-//!     if log::log_enabled(log::Level::Debug) {
-//!         log::debug(format_args!("state: {}", expensive_dump()));
-//!     }
-//!     log::log(log::Level::Warn, "low disk space");
-//!     log::log_target("net", log::Level::Error, "connection reset");
+//!     log::info!("starting with {} workers", workers);
+//!     log::debug!("state: {}", expensive_dump());
+//!     log::warn!("low disk space");
+//!     log::error!(target: "net", "connection reset");
 //! }
 //! # fn expensive_dump() -> String { String::new() }
 //! ```
@@ -36,11 +33,17 @@
 //!
 //! # Levels and laziness
 //!
-//! The logging functions take any `impl Display`. A template string passed
-//! to them is a `fmt::Arguments`, formatted only if the record is logged;
-//! however, the expressions in its `${...}` are evaluated regardless, unlike
-//! the logging macros which skip evaluation when disabled. Guard expensive
-//! arguments with [`log_enabled`].
+//! The logging macros ([`error!`], [`warn!`], [`info!`], [`debug!`],
+//! [`trace!`], [`log!`]) check whether the level and target are enabled before
+//! evaluating format arguments, so expensive debug/trace expressions have near
+//! zero cost when disabled.
+//!
+//! The underlying logging functions ([`error`], [`warn`], [`info`], [`debug`],
+//! [`trace`], [`log`], [`log_target`]) take any `impl Display` (including
+//! `format_args!("{}", ...)`). Formatting is deferred until the logger writes
+//! the record, but argument expressions passed directly to a function are still
+//! evaluated eagerly; guard expensive function calls with [`log_enabled`] or
+//! prefer the macros.
 //!
 //! # Installing a logger
 //!
@@ -95,7 +98,10 @@
 //!         .args(format_args!("not kept"))
 //!         .build(),
 //! );
-//! assert_eq!(&*logger.lines.lock().unwrap(), &vec!["WARN: disk almost full".to_string()]);
+//! assert_eq!(
+//!     &*logger.lines.lock().unwrap(),
+//!     &vec!["WARN: disk almost full".to_string()]
+//! );
 //! ```
 //!
 //! # Targets
@@ -103,8 +109,8 @@
 //! A record's target defaults to the module path of the code that logged
 //! (the logging functions are `#[track_caller]`, and the target is derived
 //! from the caller's source location): `src/net/http.fr` in crate `app`
-//! is `app::net::http`. [`log_target`] gives a target explicitly (the log
-//! crate's `log!(target: "net", ...)`).
+//! is `app::net::http`. Use `target: "net"` in the macros or [`log_target`]
+//! to set a target explicitly.
 //!
 //! # Threads
 //!
@@ -278,15 +284,15 @@ impl Level {
     /// let names: Vec<String> = Level::iter().map(|l| l.to_string()).collect();
     /// assert_eq!(names.join(" "), "ERROR WARN INFO DEBUG TRACE");
     /// ```
-    pub fn iter() -> std::vec::IntoIter<Level> {
-        vec![
+    pub fn iter() -> std::array::IntoIter<Level, 5> {
+        [
             Level::Error,
             Level::Warn,
             Level::Info,
             Level::Debug,
             Level::Trace,
         ]
-            .into_iter()
+        .into_iter()
     }
 }
 
@@ -345,8 +351,8 @@ impl LevelFilter {
     ///
     /// assert_eq!(LevelFilter::iter().count(), 6);
     /// ```
-    pub fn iter() -> std::vec::IntoIter<LevelFilter> {
-        vec![
+    pub fn iter() -> std::array::IntoIter<LevelFilter, 6> {
+        [
             LevelFilter::Off,
             LevelFilter::Error,
             LevelFilter::Warn,
@@ -354,7 +360,7 @@ impl LevelFilter {
             LevelFilter::Debug,
             LevelFilter::Trace,
         ]
-            .into_iter()
+        .into_iter()
     }
 }
 
@@ -442,10 +448,7 @@ impl FromStr for Level {
 impl FromStr for LevelFilter {
     type Err = ParseLevelError;
     fn from_str(s: &str) -> Result<LevelFilter, ParseLevelError> {
-        match parse_level_name(s) {
-            Some(i) => Ok(filter_from(i)),
-            None => Err(ParseLevelError),
-        }
+        parse_level_name(s).map(filter_from).ok_or(ParseLevelError)
     }
 }
 
@@ -552,10 +555,26 @@ impl<'a> Default for MetadataBuilder<'a> {
     }
 }
 
-// Empty fmt::Arguments<'a> backed by a promoted static empty slice.
+// Empty `fmt::Arguments<'a>` backed by a promoted `'static` empty slice.
+// Note: Fero's `format_args!("")` currently borrows a function-local piece
+// array instead of promoting to `'static`, so `RecordBuilder::new()` cannot
+// return `format_args!("")` directly. We verify size and alignment before
+// reinterpreting the promoted empty slice.
 fn empty_args<'a>() -> fmt::Arguments<'a> {
+    assert_eq!(
+        std::mem::size_of::<fmt::Arguments<'static>>(),
+        std::mem::size_of::<&'static [fmt::Piece<'static>]>(),
+        "std::fmt::Arguments layout changed"
+    );
+    assert_eq!(
+        std::mem::align_of::<fmt::Arguments<'static>>(),
+        std::mem::align_of::<&'static [fmt::Piece<'static>]>(),
+        "std::fmt::Arguments alignment changed"
+    );
     let s: &'static [fmt::Piece<'static>] = &[];
-    // fmt::Arguments<'a> is a single-field wrapper around &'a [fmt::Piece<'a>].
+    // SAFETY: `std::fmt::Arguments<'a>` is a single-field wrapper around
+    // `&'a [fmt::Piece<'a>]`, verified by the size and alignment assertions
+    // above, and `s` is a `'static` empty slice.
     unsafe {
         std::ptr::read(&s as *const &'static [fmt::Piece<'static>] as *const fmt::Arguments<'a>)
     }
@@ -604,8 +623,8 @@ impl<'a> Record<'a> {
         RecordBuilder::new()
     }
 
-    /// Returns the message; it is formatted when written (as
-    /// `${record.args()}`).
+    /// Returns the message; it is formatted when written (for example via
+    /// `format_args!("{}", record.args())`).
     pub fn args(&self) -> &fmt::Arguments<'a> {
         &self.args
     }
@@ -840,6 +859,7 @@ impl Display for SetLoggerError {
 
 static LOGGER: OnceLock<&'static dyn Log> = OnceLock::new();
 static MAX_LEVEL: AtomicUsize = AtomicUsize::new(0);
+static PROGRAM_NAME: OnceLock<String> = OnceLock::new();
 
 /// Installs the global logger from a `'static` reference.
 ///
@@ -874,7 +894,7 @@ static MAX_LEVEL: AtomicUsize = AtomicUsize::new(0);
 /// fn main() {
 ///     log::set_logger(&STDERR).unwrap();
 ///     log::set_max_level(LevelFilter::Info);
-///     log::info("hello"); // INFO <module>: hello
+///     log::info!("hello"); // INFO <module>: hello
 /// }
 /// ```
 pub fn set_logger(logger: &'static dyn Log) -> Result<(), SetLoggerError> {
@@ -976,10 +996,9 @@ fn module_of(file: &str) -> String {
         }
     }
     let last = parts.len() - 1;
-    let stem = match parts[last].rfind('.') {
-        Some(d) => &parts[last][0..d],
-        None => parts[last],
-    };
+    let stem = parts[last]
+        .rfind('.')
+        .map_or(parts[last], |d| &parts[last][0..d]);
     if src == parts.len() {
         return stem.to_string();
     }
@@ -987,7 +1006,7 @@ fn module_of(file: &str) -> String {
     if src > 0 && parts[src - 1] != "." && parts[src - 1] != ".." && parts[src - 1] != "" {
         out.push_str(parts[src - 1]);
     } else {
-        out.push_str(program_name().as_str());
+        out.push_str(program_name());
     }
     let mut j = src + 1;
     while j < last {
@@ -1002,17 +1021,19 @@ fn module_of(file: &str) -> String {
     out
 }
 
-fn program_name() -> String {
-    match std::env::args().next() {
-        Some(a) => {
-            let s = a.as_str();
-            let base = s.rfind('/').map_or(s, |i| &s[i + 1..]);
-            let base = base.rfind('\\').map_or(base, |i| &base[i + 1..]);
-            let base = base.strip_suffix(".exe").unwrap_or(base);
-            base.to_string()
-        }
-        None => String::from("main"),
-    }
+fn program_name() -> &'static str {
+    PROGRAM_NAME
+        .get_or_init(|| match std::env::args().next() {
+            Some(a) => {
+                let s = a.as_str();
+                let base = s.rfind('/').map_or(s, |i| &s[i + 1..]);
+                let base = base.rfind('\\').map_or(base, |i| &base[i + 1..]);
+                let base = base.strip_suffix(".exe").unwrap_or(base);
+                base.to_string()
+            }
+            None => String::from("main"),
+        })
+        .as_str()
 }
 
 fn emit(level: Level, target: Option<&str>, msg: impl Display, loc: Location<'_>) {
@@ -1031,10 +1052,64 @@ fn emit(level: Level, target: Option<&str>, msg: impl Display, loc: Location<'_>
     });
 }
 
+/// Internal macro helper: checks whether `level` is enabled for the caller's
+/// module and returns that module path so the macro avoids computing it twice.
+#[doc(hidden)]
+#[track_caller]
+pub fn __private_enabled_module(level: Level) -> Option<String> {
+    if level.idx() > MAX_LEVEL.load(AtomicOrdering::Relaxed) {
+        return None;
+    }
+    let loc = Location::caller();
+    let module = module_of(loc.file());
+    if logger().enabled(&Metadata {
+        level,
+        target: module.as_str(),
+    }) {
+        Some(module)
+    } else {
+        None
+    }
+}
+
+/// Internal macro helper: emits a record using a precomputed module path.
+#[doc(hidden)]
+#[track_caller]
+pub fn __private_log_with_module(level: Level, module: &str, args: fmt::Arguments<'_>) {
+    let loc = Location::caller();
+    logger().log(&Record {
+        metadata: Metadata {
+            level,
+            target: module,
+        },
+        args,
+        module_path: Some(module),
+        file: Some(loc.file()),
+        line: Some(loc.line()),
+    });
+}
+
+/// Internal macro helper: emits a record with an explicit target after
+/// `log_enabled_target` has already passed.
+#[doc(hidden)]
+#[track_caller]
+pub fn __private_log_target(target: &str, level: Level, args: fmt::Arguments<'_>) {
+    let loc = Location::caller();
+    let module_buf = module_of(loc.file());
+    let module = module_buf.as_str();
+    logger().log(&Record {
+        metadata: Metadata { level, target },
+        args,
+        module_path: Some(module),
+        file: Some(loc.file()),
+        line: Some(loc.line()),
+    });
+}
+
 /// Logs a message at the [`Level::Error`] level (the log crate's
 /// `error!`).
 ///
-/// The record's target is the caller's module path. A template string
+/// The record's target is the caller's module path. A `format_args!`
 /// argument is formatted only if the record is logged.
 ///
 /// # Examples
@@ -1053,7 +1128,7 @@ pub fn error(msg: impl Display) {
 /// Logs a message at the [`Level::Warn`] level (the log crate's
 /// `warn!`).
 ///
-/// The record's target is the caller's module path. A template string
+/// The record's target is the caller's module path. A `format_args!`
 /// argument is formatted only if the record is logged.
 ///
 /// # Examples
@@ -1072,7 +1147,7 @@ pub fn warn(msg: impl Display) {
 /// Logs a message at the [`Level::Info`] level (the log crate's
 /// `info!`).
 ///
-/// The record's target is the caller's module path. A template string
+/// The record's target is the caller's module path. A `format_args!`
 /// argument is formatted only if the record is logged.
 ///
 /// # Examples
@@ -1091,7 +1166,7 @@ pub fn info(msg: impl Display) {
 /// Logs a message at the [`Level::Debug`] level (the log crate's
 /// `debug!`).
 ///
-/// The record's target is the caller's module path. A template string
+/// The record's target is the caller's module path. A `format_args!`
 /// argument is formatted only if the record is logged.
 ///
 /// # Examples
@@ -1110,7 +1185,7 @@ pub fn debug(msg: impl Display) {
 /// Logs a message at the [`Level::Trace`] level (the log crate's
 /// `trace!`).
 ///
-/// The record's target is the caller's module path. A template string
+/// The record's target is the caller's module path. A `format_args!`
 /// argument is formatted only if the record is logged.
 ///
 /// # Examples
@@ -1214,23 +1289,39 @@ impl std::error::Error for SetLoggerError {}
 
 /// Logs a message at the given [`Level`], skipping evaluation of format
 /// arguments when logging at that level is disabled.
+///
+/// # Examples
+///
+/// ```
+/// use log::Level;
+///
+/// log::log!(Level::Info, "worker {} ready", 1);
+/// log::log!(target: "net", Level::Warn, "retrying connection");
+/// ```
 pub macro_rules! log {
     (target: $target:expr, $lvl:expr, $($arg:tt)+) => {{
         let __lvl = $lvl;
         let __target = $target;
         if $crate::log_enabled_target(__target, __lvl) {
-            $crate::log_target(__target, __lvl, format_args!($($arg)+));
+            $crate::__private_log_target(__target, __lvl, format_args!($($arg)+));
         }
     }};
     ($lvl:expr, $($arg:tt)+) => {{
         let __lvl = $lvl;
-        if $crate::log_enabled(__lvl) {
-            $crate::log(__lvl, format_args!($($arg)+));
+        if let std::option::Option::Some(__module) = $crate::__private_enabled_module(__lvl) {
+            $crate::__private_log_with_module(__lvl, __module.as_str(), format_args!($($arg)+));
         }
     }};
 }
 
 /// Logs a message at [`Level::Error`], lazily evaluating format arguments.
+///
+/// # Examples
+///
+/// ```
+/// log::error!("failed to open config: {}", "missing file");
+/// log::error!(target: "db", "connection lost");
+/// ```
 pub macro_rules! error {
     (target: $target:expr, $($arg:tt)+) => {
         $crate::log!(target: $target, $crate::Level::Error, $($arg)+)
@@ -1241,6 +1332,13 @@ pub macro_rules! error {
 }
 
 /// Logs a message at [`Level::Warn`], lazily evaluating format arguments.
+///
+/// # Examples
+///
+/// ```
+/// log::warn!("disk usage at {}%", 92);
+/// log::warn!(target: "cache", "evicting stale entries");
+/// ```
 pub macro_rules! warn {
     (target: $target:expr, $($arg:tt)+) => {
         $crate::log!(target: $target, $crate::Level::Warn, $($arg)+)
@@ -1251,6 +1349,13 @@ pub macro_rules! warn {
 }
 
 /// Logs a message at [`Level::Info`], lazily evaluating format arguments.
+///
+/// # Examples
+///
+/// ```
+/// log::info!("listening on port {}", 8080);
+/// log::info!(target: "http", "server started");
+/// ```
 pub macro_rules! info {
     (target: $target:expr, $($arg:tt)+) => {
         $crate::log!(target: $target, $crate::Level::Info, $($arg)+)
@@ -1261,6 +1366,13 @@ pub macro_rules! info {
 }
 
 /// Logs a message at [`Level::Debug`], lazily evaluating format arguments.
+///
+/// # Examples
+///
+/// ```
+/// log::debug!("parsed {} headers", 5);
+/// log::debug!(target: "http::req", "method=GET");
+/// ```
 pub macro_rules! debug {
     (target: $target:expr, $($arg:tt)+) => {
         $crate::log!(target: $target, $crate::Level::Debug, $($arg)+)
@@ -1271,6 +1383,13 @@ pub macro_rules! debug {
 }
 
 /// Logs a message at [`Level::Trace`], lazily evaluating format arguments.
+///
+/// # Examples
+///
+/// ```
+/// log::trace!("byte offset={}", 64);
+/// log::trace!(target: "codec", "frame decoded");
+/// ```
 pub macro_rules! trace {
     (target: $target:expr, $($arg:tt)+) => {
         $crate::log!(target: $target, $crate::Level::Trace, $($arg)+)
@@ -1282,6 +1401,19 @@ pub macro_rules! trace {
 
 /// Determines if a message logged at the specified level (and optional
 /// target) would be logged.
+///
+/// # Examples
+///
+/// ```
+/// use log::Level;
+///
+/// if log::log_enabled!(Level::Debug) {
+///     log::debug!("detailed diagnostics");
+/// }
+/// if log::log_enabled!(target: "net", Level::Trace) {
+///     log::trace!(target: "net", "packet bytes");
+/// }
+/// ```
 pub macro_rules! log_enabled {
     (target: $target:expr, $lvl:expr $(,)?) => {
         $crate::log_enabled_target($target, $lvl)
@@ -1289,4 +1421,174 @@ pub macro_rules! log_enabled {
     ($lvl:expr $(,)?) => {
         $crate::log_enabled($lvl)
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_and_filter_iters_exact() {
+        let levels: Vec<Level> = Level::iter().collect();
+        assert_eq!(
+            levels,
+            vec![
+                Level::Error,
+                Level::Warn,
+                Level::Info,
+                Level::Debug,
+                Level::Trace,
+            ]
+        );
+        let rev_filters: Vec<LevelFilter> = LevelFilter::iter().rev().collect();
+        assert_eq!(
+            rev_filters,
+            vec![
+                LevelFilter::Trace,
+                LevelFilter::Debug,
+                LevelFilter::Info,
+                LevelFilter::Warn,
+                LevelFilter::Error,
+                LevelFilter::Off,
+            ]
+        );
+    }
+
+    #[test]
+    fn record_builder_default_empty_args() {
+        let r = Record::builder().level(Level::Info).target("app").build();
+        assert_eq!(r.args().as_str(), Some(""));
+        assert_eq!(r.args().to_string(), "");
+    }
+
+    #[test]
+    fn module_of_extracts_module_paths() {
+        assert_eq!(module_of("myapp/src/net/http.fr"), "myapp::net::http");
+        assert_eq!(module_of("myapp\\src\\net\\http.fr"), "myapp::net::http");
+        assert_eq!(module_of("myapp/src/lib.fr"), "myapp");
+        assert_eq!(module_of("myapp/src/main.fr"), "myapp");
+        assert_eq!(module_of("myapp/src/net/mod.fr"), "myapp::net");
+        assert_eq!(module_of("standalone.fr"), "standalone");
+    }
+
+    #[test]
+    fn module_boundary_matching_avoids_prefix_false_positives() {
+        let logger = Builder::new().parse_filters("warn,net=debug").build();
+        assert!(logger.enabled(&Metadata::builder().level(Level::Debug).target("net").build()));
+        assert!(
+            logger.enabled(
+                &Metadata::builder()
+                    .level(Level::Debug)
+                    .target("net::http")
+                    .build()
+            )
+        );
+        // Must NOT match sibling crates/modules that merely share the string prefix.
+        assert!(
+            !logger.enabled(
+                &Metadata::builder()
+                    .level(Level::Debug)
+                    .target("network")
+                    .build()
+            )
+        );
+        assert!(
+            !logger.enabled(
+                &Metadata::builder()
+                    .level(Level::Debug)
+                    .target("netty::pool")
+                    .build()
+            )
+        );
+        // Still falls back to global `warn`.
+        assert!(
+            logger.enabled(
+                &Metadata::builder()
+                    .level(Level::Warn)
+                    .target("network")
+                    .build()
+            )
+        );
+    }
+
+    #[test]
+    fn parse_filters_supports_slashes_in_message_filter() {
+        let logger = Builder::new()
+            .parse_filters("info/http://host/api/v1")
+            .build();
+        assert!(
+            logger.matches(
+                &Record::builder()
+                    .level(Level::Info)
+                    .args(format_args!("GET http://host/api/v1/users"))
+                    .build()
+            )
+        );
+        assert!(
+            !logger.matches(
+                &Record::builder()
+                    .level(Level::Info)
+                    .args(format_args!("GET http://other/health"))
+                    .build()
+            )
+        );
+    }
+
+    #[test]
+    fn timestamp_normalizes_nanos_and_formats_negative_years() {
+        let t = Timestamp::from_unix(0, 2_500_000_000, TimestampPrecision::Millis);
+        assert_eq!(t.to_string(), "1970-01-01T00:00:02.500Z");
+
+        // 1969-12-31T23:59:59Z
+        let pre_epoch = Timestamp::from_unix(-1, 0, TimestampPrecision::Seconds);
+        assert_eq!(pre_epoch.to_string(), "1969-12-31T23:59:59Z");
+
+        // Year -1 (proleptic Gregorian 0000-01-01 minus 1 day = -0001-12-31)
+        let neg_year = Timestamp::from_unix(-62_167_219_201, 0, TimestampPrecision::Seconds);
+        assert_eq!(neg_year.to_string(), "-0001-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn debug_impls_for_env_types() {
+        let mut b = Builder::new();
+        b.filter_level(LevelFilter::Info);
+        let b_dbg = format!("{:?}", b);
+        assert!(b_dbg.contains("Builder"));
+
+        let t_dbg = format!("{:?}", Target::Stderr);
+        assert_eq!(t_dbg, "Stderr");
+
+        let logger = b.build();
+        let l_dbg = format!("{:?}", logger);
+        assert!(l_dbg.contains("Logger"));
+    }
+}
+
+#[cfg(test)]
+mod benches {
+    use std::bench::{Bencher, black_box};
+
+    use super::*;
+
+    #[bench]
+    fn bench_disabled_level_check(b: &mut Bencher) {
+        b.iter(|| black_box(log_enabled_target("app::net", Level::Trace)));
+    }
+
+    #[bench]
+    fn bench_module_of(b: &mut Bencher) {
+        b.iter(|| black_box(module_of("my_crate/src/net/http/client.fr")));
+    }
+
+    #[bench]
+    fn bench_logger_enabled(b: &mut Bencher) {
+        let logger = Builder::new()
+            .parse_filters("warn,app::net=debug,app::db::pool=trace")
+            .build();
+        let meta = Metadata::builder()
+            .level(Level::Debug)
+            .target("app::net::http")
+            .build();
+        b.iter(|| black_box(logger.enabled(&meta)));
+    }
 }

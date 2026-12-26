@@ -1,0 +1,17 @@
+use log::{Builder, LevelFilter, Target};
+
+fn main() {
+    // Configure defaults in code and overlay any `FERO_LOG` environment setting.
+    Builder::new()
+        .filter_level(LevelFilter::Info)
+        .filter_module("app::net", LevelFilter::Debug)
+        .parse_default_env()
+        .format_timestamp_millis()
+        .target(Target::Stderr)
+        .init();
+
+    log::info!("application starting");
+    log::debug!(target: "app::net", "connecting to upstream peer");
+    log::warn!("cache directory is empty, warming up");
+    log::error!(target: "app::db", "query timed out after {} ms", 2500);
+}

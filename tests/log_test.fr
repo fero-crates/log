@@ -1,0 +1,175 @@
+use std::{
+    io::{self, Write},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use log::{
+    Builder, Level, LevelFilter, Log, Metadata, Record, Target, Timestamp, TimestampPrecision,
+};
+
+struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+static GLOBAL_BUF: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+fn ensure_global_logger() -> Arc<Mutex<Vec<u8>>> {
+    GLOBAL_BUF
+        .get_or_init(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let _ = Builder::new()
+                .parse_filters("info,net=debug")
+                .format_timestamp(None)
+                .target(Target::Pipe(Box::new(CaptureWriter(buf.clone()))))
+                .try_init();
+            buf
+        })
+        .clone()
+}
+
+#[test]
+fn env_logger_formats_multiline_and_custom_format() {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let logger = Builder::new()
+        .filter_level(LevelFilter::Info)
+        .format_timestamp(None)
+        .format_indent(Some(2))
+        .target(Target::Pipe(Box::new(CaptureWriter(out.clone()))))
+        .build();
+
+    logger.log(
+        &Record::builder()
+            .level(Level::Info)
+            .target("app")
+            .args(format_args!("line1\nline2"))
+            .build(),
+    );
+    let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+    assert_eq!(text, "[INFO  app] line1\n  line2\n");
+
+    let custom_out = Arc::new(Mutex::new(Vec::new()));
+    let custom = Builder::new()
+        .filter_level(LevelFilter::Trace)
+        .format(|buf, rec| writeln!(buf, "{}|{}|{}", rec.level(), rec.target(), rec.args()))
+        .target(Target::Pipe(Box::new(CaptureWriter(custom_out.clone()))))
+        .build();
+    custom.log(
+        &Record::builder()
+            .level(Level::Warn)
+            .target("svc")
+            .args(format_args!("slow query"))
+            .build(),
+    );
+    let ctext = String::from_utf8(custom_out.lock().unwrap().clone()).unwrap();
+    assert_eq!(ctext, "WARN|svc|slow query\n");
+}
+
+#[test]
+fn module_boundary_filter_and_slash_text_filter() {
+    let logger = Builder::new()
+        .parse_filters("error,net=debug,net::tls=trace/https://example.com/v1")
+        .build();
+
+    assert!(logger.enabled(&Metadata::builder().level(Level::Debug).target("net").build()));
+    assert!(
+        logger.enabled(
+            &Metadata::builder()
+                .level(Level::Trace)
+                .target("net::tls::handshake")
+                .build()
+        )
+    );
+    assert!(
+        !logger.enabled(
+            &Metadata::builder()
+                .level(Level::Debug)
+                .target("network")
+                .build()
+        )
+    );
+
+    assert!(
+        logger.matches(
+            &Record::builder()
+                .level(Level::Debug)
+                .target("net::http")
+                .args(format_args!("POST https://example.com/v1/items"))
+                .build()
+        )
+    );
+    assert!(
+        !logger.matches(
+            &Record::builder()
+                .level(Level::Debug)
+                .target("net::http")
+                .args(format_args!("POST https://other.test/v1/items"))
+                .build()
+        )
+    );
+}
+
+#[test]
+fn lazy_macros_skip_disabled_argument_evaluation() {
+    let buf = ensure_global_logger();
+    let evals = AtomicUsize::new(0);
+
+    // Global logger is `info,net=debug`; `trace` and non-`net` `debug` are disabled.
+    log::trace!("never {}", {
+        evals.fetch_add(1, Ordering::SeqCst);
+        1
+    });
+    log::debug!(target: "network", "never {}", {
+        evals.fetch_add(1, Ordering::SeqCst);
+        2
+    });
+    assert_eq!(evals.load(Ordering::SeqCst), 0);
+
+    // Enabled target evaluates once and writes into the buffer.
+    log::debug!(target: "net::http", "req {}", {
+        evals.fetch_add(1, Ordering::SeqCst);
+        7
+    });
+    assert_eq!(evals.load(Ordering::SeqCst), 1);
+
+    let captured = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(
+        captured.contains("[DEBUG net::http] req 7\n"),
+        "missing expected log line in: {}",
+        captured
+    );
+}
+
+#[test]
+fn timestamp_precisions() {
+    assert_eq!(
+        Timestamp::from_unix(1704164645, 123_456_789, TimestampPrecision::Seconds).to_string(),
+        "2024-01-02T03:04:05Z"
+    );
+    assert_eq!(
+        Timestamp::from_unix(1704164645, 123_456_789, TimestampPrecision::Millis).to_string(),
+        "2024-01-02T03:04:05.123Z"
+    );
+    assert_eq!(
+        Timestamp::from_unix(1704164645, 123_456_789, TimestampPrecision::Micros).to_string(),
+        "2024-01-02T03:04:05.123456Z"
+    );
+    assert_eq!(
+        Timestamp::from_unix(1704164645, 123_456_789, TimestampPrecision::Nanos).to_string(),
+        "2024-01-02T03:04:05.123456789Z"
+    );
+}
